@@ -19,7 +19,7 @@ use std::fmt::Debug;
 use std::fs::{self, metadata};
 use std::fs::{File, OpenOptions};
 use std::io::{Write, stdout};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::prelude::OsStrExt;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::process;
@@ -768,11 +768,17 @@ fn standard(mut paths: Vec<OsString>, b: &Behavior) -> UResult<()> {
                     }
                 }
                 #[cfg(target_os = "redox")]
-                fs::DirBuilder::new()
-                    .recursive(true)
-                    .mode(DEFAULT_MODE)
-                    .create(to_create)
+                {
+                    let mut builder = fs::DirBuilder::new();
+                    builder.recursive(true);
+                    uucore::mode::create_dir_with_creation_mode(
+                        &mut builder,
+                        to_create,
+                        DEFAULT_MODE,
+                        0,
+                    )
                     .map_err(|e| InstallError::CreateDirFailed(to_create.to_path_buf(), e))?;
+                }
             }
         }
     }
@@ -1049,7 +1055,6 @@ fn copy_file_safe(from: &Path, to_parent_fd: &DirFd, to_filename: &std::ffi::OsS
 /// Returns an empty Result or an error in case of failure.
 ///
 fn copy_file(from: &Path, to: &Path) -> UResult<()> {
-    use std::os::unix::fs::OpenOptionsExt;
     // Pipe-backed descriptors can be opened even when canonicalize fails.
     if let Ok(to_abs) = to.canonicalize()
         && from.canonicalize().is_ok_and(|from_abs| from_abs == to_abs)
@@ -1079,11 +1084,10 @@ fn copy_file(from: &Path, to: &Path) -> UResult<()> {
 
     let mut handle = File::open(from)?;
     // create_new provides TOCTOU protection
-    let mut dest = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(to)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    let mut dest =
+        uucore::mode::open_with_creation_mode(options, to, 0o600, 0)?;
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
     if rustix::fs::ioctl_ficlone(&dest, &handle).is_ok() {
@@ -1578,7 +1582,8 @@ fn create_dir_with<G>(
     before_create: &mut impl FnMut(&Path) -> std::io::Result<G>,
 ) -> std::io::Result<()> {
     let _created_with = before_create(dir)?;
-    match fs::DirBuilder::new().mode(DEFAULT_MODE).create(dir) {
+    let mut builder = fs::DirBuilder::new();
+    match uucore::mode::create_dir_with_creation_mode(&mut builder, dir, DEFAULT_MODE, 0) {
         Err(_) if dir.is_dir() => Ok(()),
         res => res,
     }

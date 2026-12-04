@@ -7,7 +7,7 @@
 
 use std::fs::OpenOptions;
 use std::io::{Error, IsTerminal as _};
-use std::os::unix::{fs::OpenOptionsExt as _, process::CommandExt as _};
+use std::os::unix::process::CommandExt as _;
 use std::process::Command;
 use uucore::error::{UError, UResult};
 use uucore::translate;
@@ -54,15 +54,6 @@ pub(crate) fn prepare() -> UResult<()> {
 )]
 pub(crate) fn run(command: &mut Command) -> UResult<Option<Error>> {
     Ok(Some(command.exec()))
-}
-
-/// POSIX nohup creates the output file with mode 0600 so that other users on a
-/// shared host can't read whatever the detached job logs.
-///
-/// This only affects newly-created files; if the file already exists its
-/// permissions are left alone.
-pub(crate) fn set_output_file_mode(opt: &mut OpenOptions) {
-    opt.mode(0o600);
 }
 
 fn replace_fds() -> UResult<()> {

@@ -10,9 +10,10 @@ use clap::{
     error::ErrorKind,
 };
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Write, stdin, stdout};
 use std::num::IntErrorKind;
+use std::path::Path;
 use uucore::display::Quotable;
 use uucore::error::{FromIo, UError, UResult, USimpleError};
 use uucore::format_usage;
@@ -903,7 +904,20 @@ fn open_input_file(in_file_name: Option<&OsStr>) -> UResult<InputReader> {
 fn open_output_file(out_file_name: Option<&OsStr>) -> UResult<Box<dyn Write>> {
     Ok(match out_file_name {
         Some(path) if path != "-" => {
-            let out_file = File::create(path).map_err_context(|| path.maybe_quote().to_string())?;
+            let mut options = OpenOptions::new();
+            options.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            let out_file = uucore::mode::open_with_creation_mode(
+                options,
+                Path::new(path),
+                uucore::mode::DEFAULT_FILE_MODE,
+                uucore::mode::get_umask(),
+            )
+            .map_err_context(|| path.maybe_quote().to_string())?;
+            #[cfg(not(unix))]
+            let out_file = options
+                .open(Path::new(path))
+                .map_err_context(|| path.maybe_quote().to_string())?;
             Box::new(BufWriter::with_capacity(OUTPUT_BUFFER_CAPACITY, out_file))
         }
         _ => Box::new(BufWriter::with_capacity(

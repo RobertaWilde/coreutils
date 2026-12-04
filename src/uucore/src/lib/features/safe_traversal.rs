@@ -40,6 +40,8 @@ use rustix::fs::{RawDir, fstat, statat};
 
 use crate::translate;
 
+const INITIAL_FILE_MODE: u32 = 0o600;
+
 /// Enum to specify symlink following behavior.
 ///
 /// This replaces boolean `follow_symlinks` parameters for better readability
@@ -576,13 +578,17 @@ impl DirFd {
     pub fn mkdir_at(&self, name: &OsStr, mode: u32) -> io::Result<()> {
         let name_cstr =
             CString::new(name.as_bytes()).map_err(|_| SafeTraversalError::PathContainsNull)?;
+        let mode = crate::mode::checked_creation_mode(mode, crate::mode::get_umask())
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
         let mode = Mode::from_bits_truncate(mode as libc::mode_t);
 
-        if let Err(e) = mkdirat(self.fd.as_fd(), name_cstr.as_c_str(), mode) {
-            let err = io::Error::from_raw_os_error(e as i32);
+        let result = crate::mode::with_umask(0, || {
+            mkdirat(self.fd.as_fd(), name_cstr.as_c_str(), mode)
+        });
+        if let Err(e) = result {
             return Err(SafeTraversalError::OpenFailed {
                 path: name.into(),
-                source: err,
+                source: io::Error::from_raw_os_error(e as i32),
             }
             .into());
         }
@@ -607,10 +613,14 @@ impl DirFd {
             | OFlag::O_CLOEXEC
             | OFlag::O_NOFOLLOW
             | LARGEFILE;
-        let mode = Mode::from_bits_truncate(0o600);
+        let mode = crate::mode::checked_file_creation_mode(INITIAL_FILE_MODE, 0)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        let mode = Mode::from_bits_truncate(mode as libc::mode_t);
 
-        let fd: OwnedFd = openat(self.fd.as_fd(), name_cstr.as_c_str(), flags, mode)
-            .map_err(|e| io::Error::from_raw_os_error(e as i32))?;
+        let fd: OwnedFd = crate::mode::with_umask(0, || {
+            openat(self.fd.as_fd(), name_cstr.as_c_str(), flags, mode)
+        })
+        .map_err(|e| io::Error::from_raw_os_error(e as i32))?;
 
         Ok(fs::File::from(fd))
     }

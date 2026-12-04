@@ -244,12 +244,17 @@ mod imp {
             let name = index.to_string();
             // Restrict the chunks too, so a directory whose mode is later relaxed
             // doesn't expose them.
-            let file = File::from(openat(
-                &self.open_dir()?,
-                name.as_str(),
-                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
-                Mode::RUSR | Mode::WUSR,
-            )?);
+            let mode = uucore::mode::checked_file_creation_mode(0o600, 0)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+            let dir = self.open_dir()?;
+            let file = File::from(uucore::mode::with_umask(0, || {
+                openat(
+                    &dir,
+                    name.as_str(),
+                    OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+                    Mode::from_bits_truncate(mode),
+                )
+            })?);
             let tmp_path = TmpPath {
                 dir: Arc::clone(self),
                 path: self.temp_dir.path().join(name),
@@ -316,8 +321,6 @@ mod imp {
 mod imp {
     use std::fs::{File, OpenOptions};
     use std::io;
-    #[cfg(target_os = "redox")]
-    use std::os::unix::fs::OpenOptionsExt;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::AtomicUsize;
     #[cfg(not(any(target_os = "redox", target_os = "wasi")))]
@@ -343,8 +346,9 @@ mod imp {
             let path = self.temp_dir.path().join(index.to_string());
             let mut options = OpenOptions::new();
             options.write(true).create_new(true);
-            #[cfg(target_os = "redox")]
-            options.mode(0o600);
+            #[cfg(unix)]
+            let file = uucore::mode::open_with_creation_mode(options, &path, 0o600, 0)?;
+            #[cfg(not(unix))]
             let file = options.open(&path)?;
             Ok((file, TmpPath { path }))
         }

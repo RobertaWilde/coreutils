@@ -1099,7 +1099,13 @@ fn rename_fifo_fallback(from: &Path, to: &Path) -> io::Result<()> {
         fs::remove_file(to)?;
     }
     // rustix::fs::mkfifoat is linux only
-    nix::unistd::mkfifo(to, nix::sys::stat::Mode::from_bits_truncate(0o666))?;
+    let mode = uucore::mode::creation_mode(
+        uucore::mode::DEFAULT_FILE_MODE,
+        uucore::mode::get_umask(),
+    );
+    uucore::mode::with_umask(0, || {
+        nix::unistd::mkfifo(to, nix::sys::stat::Mode::from_bits_truncate(mode))
+    })?;
     fs::remove_file(from)
 }
 
@@ -1275,7 +1281,10 @@ fn rename_dir_fallback(
 /// umask-based 0755 would expose entries that a 0700 source kept hidden.
 fn create_dir_fail_closed(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
-    let created = unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700).create(path);
+    let created = {
+        let mut builder = fs::DirBuilder::new();
+        uucore::mode::create_dir_with_creation_mode(&mut builder, path, 0o700, 0)
+    };
     #[cfg(not(unix))]
     let created = fs::create_dir(path);
     created.map_err(|e| {
@@ -1527,7 +1536,13 @@ fn copy_file_with_hardlinks_helper(
         rename_symlink_fallback(from, to)?;
     } else if is_fifo(from.symlink_metadata()?.file_type()) {
         // rustix::fs::mkfifoat is linux only
-        nix::unistd::mkfifo(to, nix::sys::stat::Mode::from_bits_truncate(0o666))?;
+        let mode = uucore::mode::creation_mode(
+            uucore::mode::DEFAULT_FILE_MODE,
+            uucore::mode::get_umask(),
+        );
+        uucore::mode::with_umask(0, || {
+            nix::unistd::mkfifo(to, nix::sys::stat::Mode::from_bits_truncate(mode))
+        })?;
         // Preserve ownership (uid/gid) from the source
         let _ = preserve_ownership(from, to);
     } else {

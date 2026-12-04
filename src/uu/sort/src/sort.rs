@@ -247,14 +247,21 @@ impl Output {
             // This is different from `File::create()` because we don't truncate the output yet.
             // This allows using the output file as an input file.
             #[allow(clippy::suspicious_open_options)]
-            let file = OpenOptions::new()
-                .write(true)
-                .create(true)
-                .open(path)
-                .map_err(|e| SortError::OpenFailed {
-                    path: path.to_owned(),
-                    error: e,
-                })?;
+            let mut options = OpenOptions::new();
+            options.write(true).create(true);
+            #[cfg(unix)]
+            let file = uucore::mode::open_with_creation_mode(
+                options,
+                path,
+                uucore::mode::DEFAULT_FILE_MODE,
+                uucore::mode::get_umask(),
+            );
+            #[cfg(not(unix))]
+            let file = options.open(path);
+            let file = file.map_err(|e| SortError::OpenFailed {
+                path: path.to_owned(),
+                error: e,
+            })?;
             Some((name.as_ref().to_owned(), file))
         } else {
             None

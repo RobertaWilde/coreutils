@@ -6,7 +6,7 @@
 // spell-checker:ignore (ToDO) cmdline evec nonrepeating seps shufable rvec fdata
 
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Read, Write, stdin, stdout};
 use std::num::IntErrorKind;
 use std::ops::RangeInclusive;
@@ -128,7 +128,7 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
         // GNU still truncates the -o file in this case, but quits immediately
         // without reading the input or the random source.
         if let Some(ref s) = options.output {
-            File::create(s).map_err_context(
+            create_output_file(s).map_err_context(
                 || translate!("shuf-error-failed-to-open-for-writing", "file" => s.quote()),
             )?;
         }
@@ -268,13 +268,31 @@ fn open_output(output: Option<&Path>) -> UResult<BufWriter<Box<dyn OsWrite>>> {
     let writer: Box<dyn OsWrite> = match output {
         None => Box::new(stdout()),
         Some(s) => {
-            let file = File::create(s).map_err_context(
+            let file = create_output_file(s).map_err_context(
                 || translate!("shuf-error-failed-to-open-for-writing", "file" => s.quote()),
             )?;
             Box::new(file)
         }
     };
     Ok(BufWriter::with_capacity(BUF_SIZE, writer))
+}
+
+fn create_output_file(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        uucore::mode::open_with_creation_mode(
+            options,
+            path,
+            uucore::mode::DEFAULT_FILE_MODE,
+            uucore::mode::get_umask(),
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        options.open(path)
+    }
 }
 
 fn read_input_file(filename: &Path) -> UResult<Vec<u8>> {

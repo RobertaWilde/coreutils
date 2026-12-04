@@ -29,6 +29,7 @@ tempfile = { workspace = true }
 thiserror = { workspace = true }
 uucore = { workspace = true, features = [
   "fs",
+  "mode",
   "parser-size",
   "version-cmp",
   "i18n-decimal",

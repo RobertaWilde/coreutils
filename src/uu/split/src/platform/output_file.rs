@@ -32,18 +32,14 @@ pub fn open_output_file(input: &OsStr, filename: &OsStr, is_new: bool) -> Result
 }
 
 fn create_or_truncate_output_file(input: &OsStr, filename: &OsStr) -> Result<File> {
-    match OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(Path::new(filename))
-    {
+    let mut create_new = OpenOptions::new();
+    create_new.write(true).create_new(true);
+    match open_with_default_mode(create_new, Path::new(filename)) {
         Ok(file) => Ok(file),
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-            let file = OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(Path::new(filename))
+            let mut options = OpenOptions::new();
+            options.write(true).create(true).truncate(false);
+            let file = open_with_default_mode(options, Path::new(filename))
                 .map_err(|e| open_file_error(filename, e))?;
             check_not_input(input, filename, &file)?;
             match file.set_len(0) {
@@ -53,6 +49,25 @@ fn create_or_truncate_output_file(input: &OsStr, filename: &OsStr) -> Result<Fil
             }
         }
         Err(e) => Err(open_file_error(filename, e)),
+    }
+}
+
+fn open_with_default_mode(
+    options: OpenOptions,
+    path: &Path,
+) -> Result<File> {
+    #[cfg(unix)]
+    {
+        uucore::mode::open_with_creation_mode(
+            options,
+            path,
+            uucore::mode::DEFAULT_FILE_MODE,
+            uucore::mode::get_umask(),
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        options.open(path)
     }
 }
 

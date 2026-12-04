@@ -2447,11 +2447,27 @@ pub(crate) fn create_parent_dirs<'a>(
     options: &Options,
     dirs: &mut Vec<(&'a Path, &'a Path, bool)>,
 ) -> CopyResult<()> {
+    #[cfg(not(unix))]
     let builder = parent_dir_builder(options);
     let mut any_created = false;
     let mut result = Ok(());
     for (src, dst) in aligned_ancestors(source, dest) {
-        let created = match builder.create(dst) {
+        #[cfg(unix)]
+        let created = {
+            let declared_mode = if matches!(
+                options.attributes.mode,
+                Preserve::No { explicit: true }
+            ) {
+                0o777
+            } else {
+                0o700
+            };
+            let mut builder = fs::DirBuilder::new();
+            uucore::mode::create_dir_with_creation_mode(&mut builder, dst, declared_mode, 0)
+        };
+        #[cfg(not(unix))]
+        let created = builder.create(dst);
+        let created = match created {
             Ok(()) => true,
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists && dst.is_dir() => false,
             Err(e) => {
@@ -2468,16 +2484,22 @@ pub(crate) fn create_parent_dirs<'a>(
     result
 }
 
-#[cfg(unix)]
-fn parent_dir_builder(options: &Options) -> fs::DirBuilder {
-    use std::os::unix::fs::DirBuilderExt;
-    let mut builder = fs::DirBuilder::new();
-    if matches!(options.attributes.mode, Preserve::No { explicit: true }) {
-        builder.mode(0o777);
-    } else {
-        builder.mode(0o700);
+fn create_dir_all_with_umask(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        uucore::mode::create_dir_with_creation_mode(
+            &mut builder,
+            path,
+            uucore::mode::DEFAULT_DIR_MODE,
+            uucore::mode::get_umask(),
+        )
     }
-    builder
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(path)
+    }
 }
 
 #[cfg(not(unix))]
@@ -2708,20 +2730,26 @@ fn handle_copy_mode(
                         .map(|()| PerformedAction::Copied);
                 }
             }
-            OpenOptions::new()
-                .write(true)
-                .truncate(false)
-                .create(true)
-                .open(dest)
-                .map_err(|e| {
-                    CpError::IoErrContext(
-                        e,
-                        translate!(
-                            "cp-error-cannot-create-regular-file",
-                            "path" => dest.quote()
-                        ),
-                    )
-                })?;
+            let mut options = OpenOptions::new();
+            options.write(true).truncate(false).create(true);
+            #[cfg(unix)]
+            let result = uucore::mode::open_with_creation_mode(
+                options,
+                dest,
+                uucore::mode::DEFAULT_FILE_MODE,
+                uucore::mode::get_umask(),
+            );
+            #[cfg(not(unix))]
+            let result = options.open(dest);
+            result.map_err(|e| {
+                CpError::IoErrContext(
+                    e,
+                    translate!(
+                        "cp-error-cannot-create-regular-file",
+                        "path" => dest.quote()
+                    ),
+                )
+            })?;
         }
     }
 
@@ -3043,7 +3071,7 @@ fn copy_file(
         if matches!(
             err,
             CpError::SelinuxContext(_) | CpError::SelinuxContextIoErr(..)
-        ) && fs::File::create(dest).is_err()
+        ) && truncate_existing_file(dest).is_err()
         {
             // The permissions applied above may lack the write bit (e.g. a
             // read-only source), making the truncating open fail. Restore
@@ -3053,7 +3081,7 @@ fn copy_file(
             if let Ok(metadata) = fs::symlink_metadata(dest) {
                 let mode = metadata.permissions().mode();
                 if fs::set_permissions(dest, Permissions::from_mode(mode | 0o200)).is_ok() {
-                    fs::File::create(dest).ok();
+                    truncate_existing_file(dest).ok();
                     fs::set_permissions(dest, Permissions::from_mode(mode)).ok();
                 }
             }
@@ -3092,6 +3120,22 @@ fn is_stream(metadata: &Metadata) -> bool {
         let _ = metadata;
         false
     }
+}
+
+fn truncate_existing_file(path: &Path) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    let file = uucore::mode::open_with_creation_mode(
+        options,
+        path,
+        uucore::mode::DEFAULT_FILE_MODE,
+        uucore::mode::get_umask(),
+    )?;
+    #[cfg(not(unix))]
+    let file = options.open(path)?;
+    drop(file);
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -3157,7 +3201,7 @@ fn copy_helper(
     if options.parents {
         let parent = dest.parent().unwrap_or(dest);
         if created_parent_dirs.insert(parent.to_path_buf()) {
-            fs::create_dir_all(parent)?;
+            create_dir_all_with_umask(parent)?;
         }
     }
 
@@ -3219,8 +3263,14 @@ fn copy_fifo(dest: &Path, overwrite: OverwriteMode, debug: bool) -> CopyResult<(
         overwrite.verify(dest, debug)?;
         fs::remove_file(dest)?;
     }
+    let mode = uucore::mode::creation_mode(
+        uucore::mode::DEFAULT_FILE_MODE,
+        uucore::mode::get_umask(),
+    );
     // rustix::fs::mkfifoat is linux only
-    nix::unistd::mkfifo(dest, Mode::from_bits_truncate(0o666))
+    uucore::mode::with_umask(0, || {
+        nix::unistd::mkfifo(dest, Mode::from_bits_truncate(mode))
+    })
         .map_err(|_| translate!("cp-error-cannot-create-fifo", "path" => dest.quote()).into())
 }
 
@@ -3251,8 +3301,18 @@ fn copy_node(
     } else {
         SFlag::S_IFBLK
     };
-    let mode = Mode::from_bits_truncate(source_metadata.mode() as mode_t);
-    nix_mknod(dest, sflag, mode, source_metadata.rdev() as dev_t)
+    let mode = uucore::mode::creation_mode(
+        source_metadata.mode(),
+        uucore::mode::get_umask(),
+    );
+    uucore::mode::with_umask(0, || {
+        nix_mknod(
+            dest,
+            sflag,
+            Mode::from_bits_truncate(mode as mode_t),
+            source_metadata.rdev() as dev_t,
+        )
+    })
         .map_err(|e| translate!("cp-error-cannot-create-special-file", "path" => dest.quote(), "error" => e.desc()).into())
 }
 

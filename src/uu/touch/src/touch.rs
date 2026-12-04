@@ -469,11 +469,25 @@ pub fn touch(files: &[InputFile], opts: &Options) -> Result<(), TouchError> {
 /// [`touch_file`] and this open, the open follows it but must not zero the
 /// symlink's target. Matches GNU touch (issue #10019).
 fn create_without_truncate(path: &Path) -> std::io::Result<fs::File> {
-    OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)
+    #[cfg(unix)]
+    {
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(false);
+        uucore::mode::open_with_creation_mode(
+            options,
+            path,
+            uucore::mode::DEFAULT_FILE_MODE,
+            uucore::mode::get_umask(),
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+    }
 }
 
 // GNU reports ordinary access failures as "cannot touch", while -c and -h

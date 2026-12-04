@@ -861,7 +861,19 @@ impl<'a> Output<'a> {
                 opts.custom_flags(libc_flags);
             }
 
-            opts.open(path)
+            #[cfg(unix)]
+            {
+                uucore::mode::open_with_creation_mode(
+                    opts,
+                    path,
+                    uucore::mode::DEFAULT_FILE_MODE,
+                    uucore::mode::get_umask(),
+                )
+            }
+            #[cfg(not(unix))]
+            {
+                opts.open(path)
+            }
         }
 
         let dst = open_dst(filename, &settings.oconv, &settings.oflags).map_err_context(
@@ -957,6 +969,14 @@ impl<'a> Output<'a> {
             .append(settings.oflags.append);
         #[cfg(any(target_os = "linux", target_os = "android"))]
         opts.custom_flags(make_linux_oflags(&settings.oflags).unwrap_or(0));
+        #[cfg(unix)]
+        let dst = Dest::Fifo(uucore::mode::open_with_creation_mode(
+            opts,
+            filename,
+            uucore::mode::DEFAULT_FILE_MODE,
+            uucore::mode::get_umask(),
+        )?);
+        #[cfg(not(unix))]
         let dst = Dest::Fifo(opts.open(filename)?);
         Ok(Self { dst, settings })
     }

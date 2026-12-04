@@ -135,7 +135,16 @@ fn find_stdout() -> UResult<File> {
 fn try_open_nohup_file(path: &str) -> std::io::Result<File> {
     let mut opt = std::fs::OpenOptions::new();
     opt.create(true).append(true);
+    #[cfg(not(unix))]
     platform::set_output_file_mode(&mut opt);
+    #[cfg(unix)]
+    let file = uucore::mode::open_with_creation_mode(
+        opt,
+        std::path::Path::new(path),
+        0o600,
+        0,
+    )?;
+    #[cfg(not(unix))]
     let file = opt.open(path)?;
 
     show_error!(

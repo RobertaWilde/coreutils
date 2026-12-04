@@ -23,6 +23,7 @@ num-integer = { workspace = true }
 thiserror = { workspace = true }
 uucore = { workspace = true, features = [
   "format",
+  "mode",
   "parser-size",
   "quoting-style",
   "fs",

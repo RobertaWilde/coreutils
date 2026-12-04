@@ -10,7 +10,7 @@ use std::cmp::PartialEq;
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as FmtWrite;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write, stdin, stdout};
 use std::ops::Range;
 use std::path::Path;
@@ -796,7 +796,19 @@ fn write_traditional_output(
         BufWriter::new(if output_filename == OsStr::new("-") {
             Box::new(stdout())
         } else {
-            let file = File::create(output_filename)
+            let mut options = OpenOptions::new();
+            options.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            let file = uucore::mode::open_with_creation_mode(
+                options,
+                Path::new(output_filename),
+                uucore::mode::DEFAULT_FILE_MODE,
+                uucore::mode::get_umask(),
+            )
+            .map_err_context(|| output_filename.maybe_quote().to_string())?;
+            #[cfg(not(unix))]
+            let file = options
+                .open(Path::new(output_filename))
                 .map_err_context(|| output_filename.maybe_quote().to_string())?;
             Box::new(file)
         });

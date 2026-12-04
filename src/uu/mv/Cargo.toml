@@ -26,6 +26,7 @@ uucore = { workspace = true, features = [
   "backup-control",
   "buf-copy",
   "fs",
+  "mode",
   "perms",
   "safe-copy",
   "update-control",

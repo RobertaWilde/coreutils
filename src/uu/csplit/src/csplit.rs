@@ -11,7 +11,7 @@ use std::borrow::Borrow;
 use std::ffi::OsString;
 use std::io::{self, BufReader};
 use std::{
-    fs::{File, remove_file},
+    fs::{File, OpenOptions, remove_file},
     io::{BufRead, BufWriter, Write},
 };
 
@@ -283,7 +283,18 @@ impl SplitWriter<'_> {
     /// Returns an error if creating the split file fails.
     fn new_writer(&mut self) -> Result<(), CsplitError> {
         let file_name = self.options.split_name.get(self.counter);
-        let file = File::create(&file_name)
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        let result = uucore::mode::open_with_creation_mode(
+            options,
+            std::path::Path::new(&file_name),
+            uucore::mode::DEFAULT_FILE_MODE,
+            uucore::mode::get_umask(),
+        );
+        #[cfg(not(unix))]
+        let result = options.open(&file_name);
+        let file = result
             .map_err_context(|| file_name.clone())
             .map_err(CsplitError::from)?;
         self.current_writer = Some(BufWriter::new(file));

@@ -243,7 +243,18 @@ pub fn uu_app() -> Command {
 /// If the file could not be opened, or there was a problem setting the
 /// size of the file.
 fn do_file_truncate(filename: &Path, create: bool, size: u64) -> UResult<()> {
-    match OpenOptions::new().write(true).create(create).open(filename) {
+    let mut options = OpenOptions::new();
+    options.write(true).create(create);
+    #[cfg(unix)]
+    let result = uucore::mode::open_with_creation_mode(
+        options,
+        filename,
+        uucore::mode::DEFAULT_FILE_MODE,
+        uucore::mode::get_umask(),
+    );
+    #[cfg(not(unix))]
+    let result = options.open(filename);
+    match result {
         Ok(file) => file.set_len(size),
         Err(e) if e.kind() == ErrorKind::NotFound && !create => Ok(()),
         Err(e) => Err(e),

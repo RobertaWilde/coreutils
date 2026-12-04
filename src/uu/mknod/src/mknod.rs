@@ -102,20 +102,22 @@ fn mknod(file_name: &OsStr, config: Config) -> i32 {
         None
     };
 
+    let declared_mode = config.mode.bits() as u32;
+    let final_mode = if config.use_umask {
+        uucore::mode::creation_mode(declared_mode, uucore::mode::get_umask())
+    } else {
+        uucore::mode::creation_mode(declared_mode, 0)
+    };
     let create_node = || {
         nix_mknod(
             file_name,
             config.file_type.as_sflag(),
-            config.mode,
+            Mode::from_bits_truncate(final_mode as mode_t),
             config.dev,
         )
         .err()
     };
-    let mknod_err = if config.use_umask {
-        create_node()
-    } else {
-        uucore::mode::with_umask(0, create_node)
-    };
+    let mknod_err = uucore::mode::with_umask(0, create_node);
     let errno = if mknod_err.is_some() { -1 } else { 0 };
 
     if let Some(err) = mknod_err {

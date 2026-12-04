@@ -32,7 +32,7 @@ use walkdir::{DirEntry, WalkDir};
 use crate::set_selinux_context;
 use crate::{
     CopyMode, CopyResult, CpError, Options, aligned_ancestors, copy_attributes, copy_file,
-    create_parent_dirs, print_verbose_output, set_parent_dirs_attributes,
+    create_dir_all_with_umask, create_parent_dirs, print_verbose_output, set_parent_dirs_attributes,
 };
 
 /// Represents a directory that needs permission fixup after copying its contents.
@@ -210,7 +210,7 @@ impl Entry {
             && path_ends_with_terminator(context.target)
             && source.is_dir()
             && !exists(context.target).is_ok_and(identity)
-            && let Err(e) = fs::create_dir_all(context.target)
+            && let Err(e) = create_dir_all_with_umask(context.target)
         {
             eprintln!(
                 "{}",
@@ -683,9 +683,16 @@ fn build_dir(
         // Always keep the owner write bit so we can copy files into the directory.
         // The correct final permissions are applied afterward by dirs_needing_permissions.
         let mode = (!excluded_perms & 0o777) | 0o200; // mask to permission bits, always keep owner write
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, mode);
+        let result = uucore::mode::create_dir_with_creation_mode(&mut builder, path, mode, 0);
+        result.map_err(|e| {
+            CpError::IoErrContext(
+                e,
+                translate!("cp-error-cannot-create-directory", "path" => path.quote()),
+            )
+        })?;
     }
 
+    #[cfg(not(unix))]
     builder.create(path).map_err(|e| {
         CpError::IoErrContext(
             e,

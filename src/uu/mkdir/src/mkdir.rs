@@ -251,16 +251,13 @@ fn create_dir(path: &Path, is_parent: bool, config: &Config) -> UResult<()> {
 /// This avoids a race condition where the directory briefly exists with
 /// umask-based permissions.
 #[cfg(unix)]
-fn create_dir_with_mode(path: &Path, mode: u32, shaped_umask: u32) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-
-    mode::with_umask(shaped_umask, || {
-        std::fs::DirBuilder::new().mode(mode).create(path)
-    })
+fn create_dir_with_mode(path: &Path, mode: u32, effective_umask: u32) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    mode::create_dir_with_creation_mode(&mut builder, path, mode, effective_umask)
 }
 
 #[cfg(not(unix))]
-fn create_dir_with_mode(path: &Path, _mode: u32, _shaped_umask: u32) -> std::io::Result<()> {
+fn create_dir_with_mode(path: &Path, _mode: u32, _effective_umask: u32) -> std::io::Result<()> {
     std::fs::create_dir(path)
 }
 
@@ -269,7 +266,7 @@ fn create_dir_with_mode(path: &Path, _mode: u32, _shaped_umask: u32) -> std::io:
 #[cfg_attr(not(unix), allow(unused_variables))]
 fn create_single_dir(path: &Path, is_parent: bool, config: &Config) -> UResult<()> {
     #[cfg(unix)]
-    let (mkdir_mode, shaped_umask) = {
+    let (mkdir_mode, effective_umask) = {
         let umask = mode::get_umask();
         if is_parent {
             // Parent directories are never affected by -m (matches GNU behavior).
@@ -289,7 +286,7 @@ fn create_single_dir(path: &Path, is_parent: bool, config: &Config) -> UResult<(
         }
     };
     #[cfg(not(unix))]
-    let (mkdir_mode, shaped_umask) = (config.mode.unwrap_or(DEFAULT_PERM), 0u32);
+    let (mkdir_mode, effective_umask) = (config.mode.unwrap_or(DEFAULT_PERM), 0u32);
 
     // Label the directory at creation, as GNU does; relabelling after leaves a window.
     #[cfg(all(feature = "selinux", any(target_os = "android", target_os = "linux")))]
@@ -303,7 +300,7 @@ fn create_single_dir(path: &Path, is_parent: bool, config: &Config) -> UResult<(
         None
     };
 
-    match create_dir_with_mode(path, mkdir_mode, shaped_umask) {
+    match create_dir_with_mode(path, mkdir_mode, effective_umask) {
         Ok(()) => {
             if config.verbose {
                 writeln!(

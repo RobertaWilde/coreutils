@@ -75,13 +75,14 @@ pub fn uumain(args: impl uucore::Args) -> UResult<()> {
             }
         };
 
-        // Clear umask around mkfifo so the kernel applies the exact
-        // requested mode atomically. Skipping the path-based chmod
+        // Clear umask around mkfifo so the kernel applies the computed
+        // final mode atomically. Skipping the path-based chmod
         // that used to follow this call closes the TOCTOU window an
         // attacker could use to swap the FIFO for a symlink between
         // mkfifo and chmod (issue #10020).
+        let final_mode = uucore::mode::creation_mode(mode, 0);
         let mkfifo_result =
-            uucore::mode::with_umask(0, || create_fifo(f.as_str(), mode as RawMode));
+            uucore::mode::with_umask(0, || create_fifo(f.as_str(), final_mode as RawMode));
 
         if let Err(e) = mkfifo_result {
             show!(USimpleError::new(
@@ -180,6 +181,6 @@ fn calculate_mode(mode_option: Option<&String>) -> Result<u32, uucore::mode::Mod
     if let Some(m) = mode_option {
         uucore::mode::parse_chmod(mode, m, false, umask)
     } else {
-        Ok(mode & !umask) // Apply umask if no mode is specified
+        Ok(uucore::mode::creation_mode(mode, umask))
     }
 }

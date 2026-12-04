@@ -10,11 +10,112 @@
 use std::ffi::OsString;
 use std::ops::Range;
 
+#[cfg(unix)]
+use std::fs::{DirBuilder, File, OpenOptions};
+#[cfg(unix)]
+use std::path::Path;
+
 #[cfg(windows)]
 use libc::umask;
 
 use crate::quoting_style::escape_control_chars;
 use crate::translate;
+
+/// All Unix mode bits that can appear in a creation mode.
+pub const MODE_ALL_BITS: u32 = 0o7777;
+/// The ordinary read/write/execute permission bits.
+pub const MODE_PERMISSION_BITS: u32 = 0o777;
+/// The setuid, setgid and sticky bits.
+pub const MODE_SPECIAL_BITS: u32 = 0o7000;
+/// The mode used by utilities that create a regular output file by default.
+pub const DEFAULT_FILE_MODE: u32 = 0o666;
+/// The mode used by utilities that create a directory by default.
+pub const DEFAULT_DIR_MODE: u32 = 0o777;
+
+/// A creation mode that cannot be used safely.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum CreationModeError {
+    /// The caller declared mode bits outside the Unix mode mask.
+    #[error("creation mode {0:o} contains bits outside {MODE_ALL_BITS:o}")]
+    ModeOutOfRange(u32),
+    /// A regular file would be created with setuid or setgid already set.
+    ///
+    /// Those bits must be applied only after ownership is finalized, otherwise
+    /// a failed chown can leave a privileged executable owned by the caller.
+    #[error("refusing to create a regular file with privileged bits in mode {0:o}")]
+    PrivilegedRegularFile(u32),
+}
+
+/// Compute the mode a newly created inode receives.
+///
+/// The declared mode is the mode requested by the caller. The umask removes
+/// bits from it, exactly like the kernel does for `open(2)`, `mkdir(2)` and
+/// `mkfifo(2)`: a set bit in `umask` clears the corresponding bit in the
+/// final mode. Only the twelve Unix mode bits are considered.
+///
+/// An existing target is not affected by this function. Callers that need to
+/// distinguish creation from opening an existing inode should use
+/// [`creation_mode_for_target`].
+///
+/// # Examples
+///
+/// ```
+/// use uucore::mode::creation_mode;
+///
+/// assert_eq!(creation_mode(0o666, 0o022), 0o644);
+/// assert_eq!(creation_mode(0o4755, 0o022), 0o4755);
+/// assert_eq!(creation_mode(0o777, 0o777), 0);
+/// ```
+pub const fn creation_mode(declared_mode: u32, umask: u32) -> u32 {
+    (declared_mode & MODE_ALL_BITS) & !(umask & MODE_ALL_BITS)
+}
+
+/// Compute the mode to apply when the target may already exist.
+///
+/// If `existing_mode` is `Some`, the existing inode keeps its mode. Otherwise
+/// the result is [`creation_mode`]. This mirrors the kernel: the mode argument
+/// to a creating open is ignored when the inode already exists.
+pub const fn creation_mode_for_target(
+    declared_mode: u32,
+    umask: u32,
+    existing_mode: Option<u32>,
+) -> u32 {
+    match existing_mode {
+        Some(mode) => mode & MODE_ALL_BITS,
+        None => creation_mode(declared_mode, umask),
+    }
+}
+
+/// Validate a declared creation mode before computing its final mode.
+///
+/// This rejects declarations that contain bits outside the Unix mode mask.
+pub const fn checked_creation_mode(
+    declared_mode: u32,
+    umask: u32,
+) -> Result<u32, CreationModeError> {
+    if declared_mode & !MODE_ALL_BITS != 0 {
+        return Err(CreationModeError::ModeOutOfRange(declared_mode));
+    }
+    Ok(creation_mode(declared_mode, umask))
+}
+
+/// Validate a declared creation mode for a regular file.
+///
+/// In addition to [`checked_creation_mode`], this refuses setuid and setgid
+/// bits at creation time. They are privilege-changing bits and must only be
+/// applied after ownership has been finalized.
+pub const fn checked_file_creation_mode(
+    declared_mode: u32,
+    umask: u32,
+) -> Result<u32, CreationModeError> {
+    match checked_creation_mode(declared_mode, umask) {
+        Err(error) => Err(error),
+        Ok(_) if declared_mode & 0o6000 != 0 => {
+            Err(CreationModeError::PrivilegedRegularFile(declared_mode))
+        }
+        Ok(mode) => Ok(mode),
+    }
+}
 
 /// A mode string that does not parse, and the part of it that is at fault.
 ///
@@ -480,10 +581,59 @@ pub fn with_umask<T>(mask: u32, operation: impl FnOnce() -> T) -> T {
     operation()
 }
 
+/// Create or open a file with an explicit final creation mode.
+///
+/// `umask` is the process umask the declaration is evaluated against. The
+/// operation runs with a zeroed umask and the computed final mode, so the
+/// result does not depend on ambient umask changes or the caller forgetting to
+/// pass the current value. When the target already exists, the open flags
+/// decide whether it is truncated or rejected, but its mode is left unchanged.
+///
+/// The declared mode is validated with [`checked_file_creation_mode`], so
+/// setuid and setgid cannot be introduced by a regular file creation.
+#[cfg(unix)]
+pub fn open_with_creation_mode(
+    mut options: OpenOptions,
+    path: &Path,
+    declared_mode: u32,
+    umask: u32,
+) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mode = checked_file_creation_mode(declared_mode, umask)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
+    options.mode(mode);
+    with_umask(0, || options.open(path))
+}
+
+/// Create a directory with an explicit final creation mode.
+///
+/// The declared mode may contain any Unix mode bits, including setgid and
+/// sticky bits, because they have directory-specific meaning. As with
+/// [`open_with_creation_mode`], the operation atomically uses the computed
+/// final mode instead of depending on ambient umask changes.
+#[cfg(unix)]
+pub fn create_dir_with_creation_mode(
+    builder: &mut DirBuilder,
+    path: &Path,
+    declared_mode: u32,
+    umask: u32,
+) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let mode = checked_creation_mode(declared_mode, umask)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
+    builder.mode(mode);
+    with_umask(0, || builder.create(path))
+}
+
 #[cfg(test)]
 mod tests {
 
-    use super::{parse, parse_chmod};
+    use super::{
+        CreationModeError, creation_mode, creation_mode_for_target, checked_creation_mode,
+        checked_file_creation_mode, parse, parse_chmod,
+    };
 
     #[test]
     fn test_chmod_symbolic_modes() {
@@ -585,6 +735,100 @@ mod tests {
         let umask = 0o022;
         assert_eq!(parse("+w", false, umask).unwrap(), 0o200);
         // The umask should be respected for symbolic modes without explicit level
+    }
+
+    #[test]
+    fn test_creation_mode_boundaries() {
+        assert_eq!(creation_mode(0o666, 0), 0o666);
+        assert_eq!(creation_mode(0o666, 0o777), 0);
+        assert_eq!(creation_mode(0o777, 0o777), 0);
+
+        // Umask bits do not remove bits that are not set in it, so an explicit
+        // setuid declaration survives an ordinary umask and an all-permission
+        // umask alike.
+        assert_eq!(creation_mode(0o4755, 0o022), 0o4755);
+        assert_eq!(creation_mode(0o4755, 0o777), 0o4000);
+
+        // A full twelve-bit mask is applied just as the kernel applies it.
+        assert_eq!(creation_mode(0o7777, 0o7777), 0);
+        assert_eq!(creation_mode(0o4755, 0o7777), 0);
+    }
+
+    #[test]
+    fn test_creation_mode_for_existing_target() {
+        assert_eq!(creation_mode_for_target(0o600, 0o022, Some(0o644)), 0o644);
+        assert_eq!(creation_mode_for_target(0o600, 0o022, None), 0o600);
+        // The final result can never contain more than the declared mode when
+        // the target does not exist.
+        assert_eq!(creation_mode(0o644, 0) & !0o644, 0);
+    }
+
+    #[test]
+    fn test_checked_creation_mode_rejects_over_declaration() {
+        assert_eq!(checked_creation_mode(0o644, 0o022), Ok(0o644));
+        assert_eq!(
+            checked_creation_mode(0o10_0644, 0o022),
+            Err(CreationModeError::ModeOutOfRange(0o10_0644))
+        );
+    }
+
+    #[test]
+    fn test_checked_file_creation_mode_rejects_privileged_bits() {
+        assert_eq!(checked_file_creation_mode(0o644, 0o022), Ok(0o644));
+        assert_eq!(
+            checked_file_creation_mode(0o4755, 0o022),
+            Err(CreationModeError::PrivilegedRegularFile(0o4755))
+        );
+        assert_eq!(
+            checked_file_creation_mode(0o2755, 0o022),
+            Err(CreationModeError::PrivilegedRegularFile(0o2755))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_open_with_creation_mode_keeps_existing_mode() {
+        use std::fs::{self, OpenOptions};
+        use std::io::Write;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("existing");
+        fs::write(&path, b"old").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        let mut file =
+            super::open_with_creation_mode(options, &path, 0o600, 0o022).unwrap();
+        file.write_all(b"new").unwrap();
+        drop(file);
+
+        assert_eq!(fs::metadata(&path).unwrap().mode() & 0o7777, 0o644);
+
+        let new_path = dir.path().join("new");
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        super::open_with_creation_mode(options, &new_path, 0o600, 0o022).unwrap();
+        assert_eq!(fs::metadata(&new_path).unwrap().mode() & 0o7777, 0o600);
+    }
+
+    #[test]
+    fn test_creation_mode_performance() {
+        let start = std::time::Instant::now();
+        let mut mode = 0u32;
+        for _ in 0..100_000 {
+            mode = std::hint::black_box(creation_mode(
+                std::hint::black_box(0o4755),
+                std::hint::black_box(0o022),
+            ));
+        }
+        assert_eq!(mode, 0o4755);
+        assert!(
+            start.elapsed() < std::time::Duration::from_millis(100),
+            "100k creation mode calculations took {:?}",
+            start.elapsed()
+        );
     }
 
     #[test]

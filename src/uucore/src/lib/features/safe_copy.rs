@@ -21,9 +21,10 @@
 //!   `nofollow` flag refuses to truncate through a symlink that may have
 //!   been swapped in at the destination path.
 
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::OwnedFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use rustix::fs::{Mode, OFlags, open};
@@ -34,10 +35,6 @@ use rustix::fs::{Mode, OFlags, open};
 pub const DEST_INITIAL_MODE: u32 = 0o600;
 
 const SOURCE_FLAGS: OFlags = OFlags::RDONLY.union(OFlags::CLOEXEC);
-const DEST_FLAGS: OFlags = OFlags::WRONLY
-    .union(OFlags::CREATE)
-    .union(OFlags::TRUNC)
-    .union(OFlags::CLOEXEC);
 
 /// Open `path` for reading, optionally with `O_NOFOLLOW`.
 ///
@@ -71,12 +68,12 @@ pub fn open_source<P: AsRef<Path>>(path: P, nofollow: bool) -> io::Result<File> 
 /// open can redirect the truncate (and the subsequent write) to any file
 /// the caller has permission to write.
 pub fn create_dest_restrictive<P: AsRef<Path>>(path: P, nofollow: bool) -> io::Result<File> {
-    let mut flags = DEST_FLAGS;
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
     if nofollow {
-        flags |= OFlags::NOFOLLOW;
+        options.custom_flags(libc::O_NOFOLLOW);
     }
-    let fd: OwnedFd = open(path.as_ref(), flags, Mode::RUSR.union(Mode::WUSR))?;
-    Ok(File::from(fd))
+    crate::mode::open_with_creation_mode(options, path.as_ref(), DEST_INITIAL_MODE, 0)
 }
 
 /// The permission bits to give a copy of a file whose mode is `src_mode`.

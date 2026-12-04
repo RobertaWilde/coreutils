@@ -8,15 +8,12 @@
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use uucore::buf_copy;
 use uucore::display::Quotable;
 use uucore::safe_copy::{create_dest_restrictive, open_source};
 use uucore::translate;
-
-use uucore::mode::get_umask;
 
 use crate::{
     CopyDebug, CopyResult, CpError, OffloadReflinkDebug, ReflinkMode, SparseDebug, SparseMode,
@@ -110,12 +107,14 @@ pub(crate) fn copy_on_write(
         if source_is_stream {
             let mut src_file =
                 File::open(source).map_err(|e| CpError::IoErrContext(e, context.to_owned()))?;
-            let mode = 0o622 & !get_umask();
-            let mut dst_file = OpenOptions::new()
-                .create(true)
-                .write(true)
-                .mode(mode)
-                .open(dest)
+            let mut options = OpenOptions::new();
+            options.create(true).write(true);
+            let mut dst_file = uucore::mode::open_with_creation_mode(
+                options,
+                dest,
+                0o622,
+                uucore::mode::get_umask(),
+            )
                 .map_err(|e| {
                     CpError::IoErrContext(
                         e,

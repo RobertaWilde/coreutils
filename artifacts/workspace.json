@@ -1,0 +1,17 @@
+{
+  "root": "/home/dev/feedback/uid68125",
+  "B": "/home/dev/feedback/uid68125",
+  "sha": "70f3f9d573636e1833fc7af36b8971653566575f",
+  "wslDistro": "Ubuntu-26.04",
+  "source": {
+    "owner": "uutils",
+    "repo": "coreutils",
+    "sha": "70f3f9d573636e1833fc7af36b8971653566575f"
+  },
+  "fork": {
+    "owner": "RobertaWilde",
+    "repo": "coreutils",
+    "cloneUrl": "https://github.com/RobertaWilde/coreutils.git"
+  },
+  "at": "2026-12-04T21:57:35.351Z"
+}

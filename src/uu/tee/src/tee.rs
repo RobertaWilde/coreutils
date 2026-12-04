@@ -113,12 +113,22 @@ fn open(
 ) -> Option<io::Result<NamedWriter>> {
     let path = PathBuf::from(name);
     let mut options = OpenOptions::new();
-    let mode = if append {
-        options.append(true)
+    if append {
+        options.append(true);
     } else {
-        options.truncate(true)
-    };
-    match mode.write(true).create(true).open(path.as_path()) {
+        options.truncate(true);
+    }
+    options.write(true).create(true);
+    #[cfg(unix)]
+    let result = uucore::mode::open_with_creation_mode(
+        options,
+        path.as_path(),
+        uucore::mode::DEFAULT_FILE_MODE,
+        uucore::mode::get_umask(),
+    );
+    #[cfg(not(unix))]
+    let result = options.open(path.as_path());
+    match result {
         Ok(file) => Some(Ok(NamedWriter {
             inner: Writer::File(file),
             name: name.clone(),
